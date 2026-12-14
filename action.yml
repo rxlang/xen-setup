@@ -43,12 +43,20 @@ runs:
     - name: Install cross g++ toolchains
       shell: bash
       run: |
-        set -euo pipefail
-        PKGS="g++-aarch64-linux-gnu g++-arm-linux-gnueabihf g++-i686-linux-gnu gcc-multilib g++-multilib"
-        for attempt in 1 2 3; do
-          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends $PKGS && break
-          echo "第 $attempt 次 apt 安装失败，重试" >&2
-          sleep 15
+        set -uo pipefail
+        sudo apt-get update -o Acquire::Retries=3 || true
+        # 逐个安装：交叉 g++ 分开装避免依赖组合冲突；不要混 gcc-multilib/g++-multilib
+        install_pkg() {
+          for attempt in 1 2 3; do
+            if sudo apt-get install -y --no-install-recommends "$1"; then return 0; fi
+            echo "第 $attempt 次安装 $1 失败，重试" >&2
+            sleep 10
+          done
+          echo "::warning::无法安装 $1（apt 索引可能未同步）" >&2
+          return 1
+        }
+        for p in g++-aarch64-linux-gnu g++-arm-linux-gnueabihf g++-i686-linux-gnu; do
+          install_pkg "$p" || true
         done
         for c in aarch64-linux-gnu-g++ arm-linux-gnueabihf-g++ i686-linux-gnu-g++; do
           command -v "$c" || { echo "缺交叉编译器 $c" >&2; exit 1; }
