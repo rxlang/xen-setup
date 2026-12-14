@@ -1,0 +1,85 @@
+name: 'xen setup'
+description: 'Install xen CLI + full cross g++ toolchain + cache Android NDK r27c for xen pack --targets'
+author: 'rxlang'
+branding:
+  icon: 'package'
+  color: 'blue'
+
+# 复合 action：供发布模板 `uses: rxlang/xen-setup@v1` 调用。
+# 固定 ubuntu-24.04（调用方 job 也应如此）——交叉 g++ 在 ubuntu 26.04 起从源消失。
+inputs:
+  xen-version:
+    description: 'xen 版本 tag（latest = 滚动最新构建）'
+    required: false
+    default: 'latest'
+  install-ndk:
+    description: '是否安装 Android NDK r27c（bionic 交叉编译需要）'
+    required: false
+    default: 'true'
+  ndk-version:
+    description: 'Android NDK 版本'
+    required: false
+    default: 'r27c'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install xen CLI (linux-x86_64)
+      shell: bash
+      run: |
+        set -euo pipefail
+        TAG="${{ inputs.xen-version }}"
+        URL="https://github.com/rxlang/x-lang/releases/download/${TAG}/xen-linux-x86_64.tar.gz"
+        curl -fsSL --retry 3 -o /tmp/xen.tar.gz "$URL"
+        mkdir -p "$HOME/.local/bin"
+        tar -xzf /tmp/xen.tar.gz -C /tmp
+        # 包内二进制名为 xen（或 xen-linux-x86_64），统一放到 PATH
+        BIN=$(find /tmp -maxdepth 1 -type f -name 'xen*' -perm -u+x | head -1)
+        [ -n "$BIN" ] || { echo "xen 二进制未找到" >&2; exit 1; }
+        install -m755 "$BIN" "$HOME/.local/bin/xen"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        xen --version || true
+
+    - name: Install cross g++ toolchains
+      shell: bash
+      run: |
+        set -euo pipefail
+        PKGS="g++-aarch64-linux-gnu g++-arm-linux-gnueabihf g++-i686-linux-gnu gcc-multilib g++-multilib"
+        for attempt in 1 2 3; do
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends $PKGS && break
+          echo "第 $attempt 次 apt 安装失败，重试" >&2
+          sleep 15
+        done
+        for c in aarch64-linux-gnu-g++ arm-linux-gnueabihf-g++ i686-linux-gnu-g++; do
+          command -v "$c" || { echo "缺交叉编译器 $c" >&2; exit 1; }
+        done
+
+    - name: Cache Android NDK
+      if: inputs.install-ndk == 'true'
+      id: cache-ndk
+      uses: actions/cache@v4
+      with:
+        path: android-ndk-*.zip
+        key: ndk-${{ inputs.ndk-version }}-linux-v1
+
+    - name: Download Android NDK
+      if: inputs.install-ndk == 'true' && steps.cache-ndk.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        V="${{ inputs.ndk-version }}"
+        curl -fsSL --retry 3 -o "android-ndk-${V}-linux.zip" \
+          "https://dl.google.com/android/repository/android-ndk-${V}-linux.zip"
+
+    - name: Install Android NDK
+      if: inputs.install-ndk == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        V="${{ inputs.ndk-version }}"
+        ZIP="android-ndk-${V}-linux.zip"
+        [ -f "$ZIP" ] || { echo "NDK zip 不存在: $ZIP" >&2; exit 1; }
+        unzip -q -o "$ZIP"
+        CLANG="$PWD/android-ndk-${V}/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++"
+        test -x "$CLANG" || { echo "NDK clang++ 不存在" >&2; exit 1; }
+        echo "ANDROID_NDK=$PWD/android-ndk-${V}" >> "$GITHUB_ENV"
